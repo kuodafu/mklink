@@ -1,0 +1,171 @@
+﻿#pragma once
+
+#include <windows.h>
+
+#include <cstddef>
+#include <string>
+
+namespace file_link
+{
+/**
+ * @brief 管理主窗口、控件布局和用户命令的 UI 控制器。
+ */
+class AppController
+{
+public:
+    /**
+     * @brief 创建与主窗口关联的控制器。
+     * @param window 主窗口句柄。
+     * @param instance 应用程序实例句柄。
+     * @return 构造函数无返回值。
+     */
+    AppController(HWND window, HINSTANCE instance);
+
+    /**
+     * @brief 释放控件关联的模型和历史数据。
+     * @return 析构函数无返回值。
+     */
+    ~AppController();
+
+    /**
+     * @brief 初始化所有子控件、列和本地历史数据。
+     * @return 所有必要控件创建成功时返回 true。
+     */
+    bool Initialize();
+
+    /**
+     * @brief 分发主窗口接收的消息。
+     * @param message Win32 消息编号。
+     * @param wParam 消息 WPARAM。
+     * @param lParam 消息 LPARAM。
+     * @return 已处理消息返回对应结果，未处理消息转发给默认窗口过程。
+     */
+    LRESULT HandleMessage(UINT message, WPARAM wParam, LPARAM lParam);
+
+private:
+    struct Controls;
+
+    /** @brief 根据客户区重新布置所有控件。 */
+    void Layout();
+
+    /**
+     * @brief 执行一个按钮或菜单命令。
+     * @param command 控件或菜单命令 ID。
+     */
+    void ExecuteCommand(WORD command);
+
+    /**
+     * @brief 打开文件选择器并将结果写回指定编辑框。
+     * @param edit 接收完整文件路径的编辑框。
+     * @param title 对话框标题。
+     * @param previewSelection 成功后是否将此路径作为目录预览来源。
+     */
+    void PickFile(HWND edit, const wchar_t* title, bool previewSelection);
+
+    /**
+     * @brief 打开目录选择器并将结果写回指定编辑框。
+     * @param edit 接收完整目录路径的编辑框。
+     * @param title 对话框标题。
+     * @param previewSelection 成功后是否将此路径作为目录预览来源。
+     */
+    void PickFolder(HWND edit, const wchar_t* title, bool previewSelection);
+
+    /** @brief 从当前选中或可用输入路径刷新文件树。 */
+    void RefreshTree();
+
+    /** @brief 重建树列表层级，单元格内容始终从模型事件提供。 */
+    void PopulateTree();
+
+    /**
+     * @brief 递归插入一个模型节点。
+     * @param index 模型节点索引。
+     * @param parent 目标树的父项目，根节点传 nullptr。
+     * @return 插入成功时返回控件项目句柄。
+     */
+    void* InsertTreeNode(std::size_t index, void* parent);
+
+    /**
+     * @brief 响应树列表的显示信息请求。
+     * @param notification 指向 NMTLVGETDISPINFO 的通知数据。
+     */
+    void ProvideTreeDisplayInfo(void* notification);
+
+    /** @brief 将内存中的历史记录同步到列表视图。 */
+    void RefreshHistoryList();
+
+    /**
+     * @brief 创建链接并在成功后持久化记录。
+     * @param moveData 为 true 时先移动现有数据。
+     */
+    void CreateLink(bool moveData);
+
+    /** @brief 检查 A 路径是否存在会阻止移动的文件占用，并展示检查结果。 */
+    void CheckSourcePathUsage();
+
+    /**
+     * @brief 安排一次合并后的路径设置保存。
+     *
+     * 编辑框连续输入时通过短定时器合并写入，避免每个字符都触发磁盘操作。
+     */
+    void ScheduleSettingsSave();
+
+    /**
+     * @brief 将当前编辑框路径保存到配置文件。
+     * @param reportError 保存失败时是否弹出提示框。
+     * @return 配置保存成功时返回 true。
+     */
+    bool SaveCurrentSettings(bool reportError);
+
+    /**
+     * @brief 用已读取的设置恢复编辑框内容并尝试加载目录树。
+     */
+    void RestoreSettings();
+
+    /**
+     * @brief 显示树节点的右键菜单。
+     * @param notification 指向 NMTLVMOUSE 通知数据。
+     */
+    void ShowTreeContextMenu(void* notification);
+
+    /**
+     * @brief 在资源管理器中定位指定树节点的路径。
+     * @param nodeIndex 文件树模型节点索引。
+     */
+    void LocateTreePath(std::size_t nodeIndex);
+
+    /** @brief 从历史列表删除选中记录，不会删除文件系统中的链接。 */
+    void DeleteSelectedHistoryRecord();
+
+    /** @brief 用资源管理器打开选中历史记录的链接路径。 */
+    void OpenSelectedHistoryPath();
+
+    /**
+     * @brief 切换标签页显示的子控件。
+     * @param page 目标标签页索引。
+     */
+    void ShowPage(int page);
+
+    /**
+     * @brief 更新底部状态文本。
+     * @param text 新状态文本。
+     */
+    void SetStatus(const std::wstring& text);
+
+    /**
+     * @brief 获取编辑框中的完整文本。
+     * @param edit 编辑框句柄。
+     * @return 当前文本。
+     */
+    static std::wstring GetWindowText(HWND edit);
+
+    /**
+     * @brief 生成当前本地时间用于历史记录。
+     * @return 格式为 yyyy-MM-dd HH:mm:ss 的时间文本。
+     */
+    static std::wstring CurrentTimestamp();
+
+    HWND m_window{};
+    HINSTANCE m_instance{};
+    Controls* m_controls{};
+};
+}

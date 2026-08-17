@@ -1,8 +1,13 @@
 ﻿// file_link.cpp : 定义应用程序的入口点。
 //
 
+#include <control/WndControl6_0.h>
+
 #include "framework.h"
 #include "file_link.h"
+#include "AppController.h"
+
+#include <memory>
 
 #define MAX_LOADSTRING 100
 
@@ -25,7 +30,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
     UNREFERENCED_PARAMETER(hPrevInstance);
     UNREFERENCED_PARAMETER(lpCmdLine);
 
-    // TODO: 在此处放置代码。
+    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 
     // 初始化全局字符串
     LoadStringW(hInstance, IDS_APP_TITLE, szTitle, MAX_LOADSTRING);
@@ -52,6 +57,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
         }
     }
 
+    if (SUCCEEDED(comResult))
+    {
+        CoUninitialize();
+    }
     return (int) msg.wParam;
 }
 
@@ -76,7 +85,7 @@ ATOM MyRegisterClass(HINSTANCE hInstance)
     wcex.hIcon          = LoadIcon(hInstance, MAKEINTRESOURCE(IDI_FILELINK));
     wcex.hCursor        = LoadCursor(nullptr, IDC_ARROW);
     wcex.hbrBackground  = (HBRUSH)(COLOR_WINDOW+1);
-    wcex.lpszMenuName   = MAKEINTRESOURCEW(IDC_FILELINK);
+    wcex.lpszMenuName   = nullptr;// MAKEINTRESOURCEW(IDC_FILELINK);
     wcex.lpszClassName  = szWindowClass;
     wcex.hIconSm        = LoadIcon(wcex.hInstance, MAKEINTRESOURCE(IDI_SMALL));
 
@@ -97,8 +106,8 @@ BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
 {
    hInst = hInstance; // 将实例句柄存储在全局变量中
 
-   HWND hWnd = CreateWindowW(szWindowClass, szTitle, WS_OVERLAPPEDWINDOW,
-      CW_USEDEFAULT, 0, CW_USEDEFAULT, 0, nullptr, nullptr, hInstance, nullptr);
+   HWND hWnd = CreateWindowW(szWindowClass, szTitle, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+      CW_USEDEFAULT, 0, 1060, 720, nullptr, nullptr, hInstance, nullptr);
 
    if (!hWnd)
    {
@@ -123,40 +132,42 @@ BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
 //
 LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
-    switch (message)
+    if (message == WM_NCCREATE)
     {
-    case WM_COMMAND:
-        {
-            int wmId = LOWORD(wParam);
-            // 分析菜单选择:
-            switch (wmId)
-            {
-            case IDM_ABOUT:
-                DialogBox(hInst, MAKEINTRESOURCE(IDD_ABOUTBOX), hWnd, About);
-                break;
-            case IDM_EXIT:
-                DestroyWindow(hWnd);
-                break;
-            default:
-                return DefWindowProc(hWnd, message, wParam, lParam);
-            }
-        }
-        break;
-    case WM_PAINT:
-        {
-            PAINTSTRUCT ps;
-            HDC hdc = BeginPaint(hWnd, &ps);
-            // TODO: 在此处添加使用 hdc 的任何绘图代码...
-            EndPaint(hWnd, &ps);
-        }
-        break;
-    case WM_DESTROY:
-        PostQuitMessage(0);
-        break;
-    default:
-        return DefWindowProc(hWnd, message, wParam, lParam);
+        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        auto controller = std::make_unique<file_link::AppController>(hWnd, create->hInstance);
+        SetWindowLongPtrW(hWnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(controller.release()));
     }
-    return 0;
+
+    auto* controller = reinterpret_cast<file_link::AppController*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+    if (message == WM_CREATE && controller)
+    {
+        return controller->Initialize() ? 0 : -1;
+    }
+    if (message == WM_NCDESTROY)
+    {
+        delete controller;
+        SetWindowLongPtrW(hWnd, GWLP_USERDATA, 0);
+        return DefWindowProcW(hWnd, message, wParam, lParam);
+    }
+    if (message == WM_COMMAND)
+    {
+        switch (LOWORD(wParam))
+        {
+        case IDM_ABOUT:
+            return DialogBox(hInst, MAKEINTRESOURCE(IDD_ABOUTBOX), hWnd, About);
+        case IDM_EXIT:
+            DestroyWindow(hWnd);
+            return 0;
+        default:
+            break;
+        }
+    }
+    if (controller)
+    {
+        return controller->HandleMessage(message, wParam, lParam);
+    }
+    return DefWindowProcW(hWnd, message, wParam, lParam);
 }
 
 // “关于”框的消息处理程序。
@@ -167,6 +178,14 @@ INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
     {
     case WM_INITDIALOG:
         return (INT_PTR)TRUE;
+
+    case WM_CTLCOLORSTATIC:
+    {
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        SetBkColor(dc, RGB(255, 255, 255));
+        SetTextColor(dc, RGB(0, 0, 0));
+        return reinterpret_cast<INT_PTR>(GetStockObject(WHITE_BRUSH));
+    }
 
     case WM_COMMAND:
         if (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDCANCEL)

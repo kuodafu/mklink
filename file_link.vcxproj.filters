@@ -13,8 +13,26 @@
       <UniqueIdentifier>{67DA6AB6-F800-4c08-8B7A-83BB121AAD01}</UniqueIdentifier>
       <Extensions>rc;ico;cur;bmp;dlg;rc2;rct;bin;rgs;gif;jpg;jpeg;jpe;resx;tiff;tif;png;wav;mfcribbon-ms</Extensions>
     </Filter>
+    <Filter Include="组件">
+      <UniqueIdentifier>{3050b21e-2ad0-4a67-9af0-79e2dfcf9f78}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="AppController.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="FileTreeModel.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="LinkService.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="LinkStorage.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
+    <ClInclude Include="LinkTypes.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="framework.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -29,8 +47,32 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="AppController.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="FileTreeModel.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="LinkService.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="LinkStorage.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="file_link.cpp">
       <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="Y:\CommonCode\control\TreeListViewCtrlNotify.cpp">
+      <Filter>组件</Filter>
+    </ClCompile>
+    <ClCompile Include="Y:\CommonCode\control\TreeListViewCtrl.cpp">
+      <Filter>组件</Filter>
+    </ClCompile>
+    <ClCompile Include="Y:\CommonCode\control\TreeListViewCtrlDraw.cpp">
+      <Filter>组件</Filter>
+    </ClCompile>
+    <ClCompile Include="Y:\CommonCode\control\TreeListViewCtrlDrawing.cpp">
+      <Filter>组件</Filter>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
