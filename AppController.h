@@ -1,5 +1,7 @@
 ﻿#pragma once
 
+#include <control/CEdit.h>
+
 #include <windows.h>
 
 #include <cstddef>
@@ -58,37 +60,49 @@ private:
      * @brief 打开文件选择器并将结果写回指定编辑框。
      * @param edit 接收完整文件路径的编辑框。
      * @param title 对话框标题。
-     * @param previewSelection 成功后是否将此路径作为目录预览来源。
      */
-    void PickFile(HWND edit, const wchar_t* title, bool previewSelection);
+    void PickFile(kuodafu::CEdit& edit, const wchar_t* title);
 
     /**
      * @brief 打开目录选择器并将结果写回指定编辑框。
      * @param edit 接收完整目录路径的编辑框。
      * @param title 对话框标题。
-     * @param previewSelection 成功后是否将此路径作为目录预览来源。
      */
-    void PickFolder(HWND edit, const wchar_t* title, bool previewSelection);
+    void PickFolder(kuodafu::CEdit& edit, const wchar_t* title);
 
-    /** @brief 从当前选中或可用输入路径刷新文件树。 */
+    /** @brief 从 A、B 两个路径编辑框读取文件或目录并刷新上下两个树形列表。 */
     void RefreshTree();
 
-    /** @brief 重建树列表层级，单元格内容始终从模型事件提供。 */
-    void PopulateTree();
+    /**
+     * @brief 从指定路径刷新 A 或 B 的单个树表。
+     * @param sourceTree 为 true 时刷新 A 路径树表，否则刷新 B 路径树表。
+     * @param path 要加载的文件或目录路径。
+     * @param error 接收加载失败或部分目录无法读取的说明。
+     * @return 成功读取根节点时返回 true。
+     */
+    bool RefreshTreePane(bool sourceTree, const std::wstring& path, std::wstring& error);
+
+    /**
+     * @brief 重建指定路径树表的层级，单元格内容始终从对应模型事件提供。
+     * @param sourceTree 为 true 时操作 A 路径树表，否则操作 B 路径树表。
+     */
+    void PopulateTree(bool sourceTree);
 
     /**
      * @brief 递归插入一个模型节点。
+     * @param sourceTree 为 true 时操作 A 路径树表，否则操作 B 路径树表。
      * @param index 模型节点索引。
      * @param parent 目标树的父项目，根节点传 nullptr。
      * @return 插入成功时返回控件项目句柄。
      */
-    void* InsertTreeNode(std::size_t index, void* parent);
+    void* InsertTreeNode(bool sourceTree, std::size_t index, void* parent);
 
     /**
      * @brief 响应树列表的显示信息请求。
+     * @param sourceTree 为 true 时来自 A 路径树表，否则来自 B 路径树表。
      * @param notification 指向 NMTLVGETDISPINFO 的通知数据。
      */
-    void ProvideTreeDisplayInfo(void* notification);
+    void ProvideTreeDisplayInfo(bool sourceTree, void* notification);
 
     /** @brief 将内存中的历史记录同步到列表视图。 */
     void RefreshHistoryList();
@@ -123,15 +137,17 @@ private:
 
     /**
      * @brief 显示树节点的右键菜单。
+     * @param sourceTree 为 true 时来自 A 路径树表，否则来自 B 路径树表。
      * @param notification 指向 NMTLVMOUSE 通知数据。
      */
-    void ShowTreeContextMenu(void* notification);
+    void ShowTreeContextMenu(bool sourceTree, void* notification);
 
     /**
      * @brief 在资源管理器中定位指定树节点的路径。
+     * @param sourceTree 为 true 时定位 A 路径树表节点，否则定位 B 路径树表节点。
      * @param nodeIndex 文件树模型节点索引。
      */
-    void LocateTreePath(std::size_t nodeIndex);
+    void LocateTreePath(bool sourceTree, std::size_t nodeIndex);
 
     /** @brief 从历史列表删除选中记录，不会删除文件系统中的链接。 */
     void DeleteSelectedHistoryRecord();
@@ -150,13 +166,6 @@ private:
      * @param text 新状态文本。
      */
     void SetStatus(const std::wstring& text);
-
-    /**
-     * @brief 获取编辑框中的完整文本。
-     * @param edit 编辑框句柄。
-     * @return 当前文本。
-     */
-    static std::wstring GetWindowText(HWND edit);
 
     /**
      * @brief 生成当前本地时间用于历史记录。

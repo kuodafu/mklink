@@ -134,13 +134,19 @@ std::size_t FileTreeModel::AddPath(const std::wstring& path, std::wstring& error
     }
     node.isDirectory = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     node.lastWriteTime = data.ftLastWriteTime;
-    node.size = (static_cast<unsigned long long>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+    // 目录显示大小必须由下面的文件和目录汇总，不能把文件系统返回的目录元数据大小混入统计。
+    node.size = node.isDirectory
+        ? 0
+        : ((static_cast<unsigned long long>(data.nFileSizeHigh) << 32) | data.nFileSizeLow);
 
     const std::size_t nodeIndex = m_nodes.size();
     m_nodes.push_back(std::move(node));
 
-    // 重解析点不递归展开，避免跟随链接产生循环或把链接目标计入当前目录容量。
-    if (!m_nodes[nodeIndex].isDirectory || (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+    // A 或 B 的根路径本身可能是链接，需要跟随一次才能展示其内容；
+    // 子节点中的重解析点仍不展开，避免目录链接互相引用形成无限递归。
+    const bool isNestedReparsePoint = nodeIndex != 0 &&
+        (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    if (!m_nodes[nodeIndex].isDirectory || isNestedReparsePoint)
     {
         return nodeIndex;
     }

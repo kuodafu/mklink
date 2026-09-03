@@ -5,6 +5,10 @@
 #include "LinkStorage.h"
 #include "LinkTypes.h"
 
+#include <control/CButton.h>
+#include <control/CListView.h>
+#include <control/CStatic.h>
+#include <control/CTab.h>
 #include <control/CTreeListViewCtrl.h>
 #include <CFileDialogCom.h>
 #include <locatfile.h>
@@ -24,64 +28,55 @@ namespace
 {
 enum ControlId : int
 {
-    IdSourceEdit = 1001,
-    IdTargetEdit,
-    IdSourceFile,
-    IdSourceFolder,
-    IdTargetFile,
-    IdTargetFolder,
-    IdCreateLink,
-    IdMoveAndLink,
-    IdCheckUsage,
-    IdRefreshTree,
-    IdTab,
-    IdTree,
-    IdHistoryList,
-    IdDeleteHistory,
-    IdOpenHistory,
-    IdLocateTreePath,
-    IdStatus,
+    IdSourceEdit = 1001,  // 链接路径（A，程序继续读取的位置）
+    IdTargetEdit,        // 实际存储路径（B，数据所在的位置）
+    IdSourceFile,        // A 路径“文件...”按钮
+    IdSourceFolder,      // A 路径“目录...”按钮
+    IdTargetFile,        // B 路径“文件...”按钮
+    IdTargetFolder,      // B 路径“目录...”按钮
+    IdCreateLink,        // “创建链接”按钮
+    IdMoveAndLink,       // “移动数据并创建链接”按钮
+    IdCheckUsage,        // “检查文件占用”按钮
+    IdRefreshTree,       // “刷新目录”按钮
+    IdTab,               // “目录内容 / 历史链接”标签页
+    IdSourceTree,        // “A 路径内容”树形列表
+    IdTargetTree,        // “B 路径内容”树形列表
+    IdHistoryList,       // “历史链接”列表
+    IdDeleteHistory,     // “删除记录”按钮
+    IdOpenHistory,       // “打开路径”按钮
+    IdLocateTreePath,    // “定位目录”右键菜单
+    IdStatus,            // 底部状态栏
 };
 
 constexpr UINT_PTR SettingsSaveTimer = 1;
 constexpr UINT SettingsSaveDelayMs = 400;
 
 /**
- * @brief 创建具有统一字体的子窗口控件。
- * @param className Win32 窗口类。
- * @param text 初始文本。
- * @param style 窗口样式。
- * @param id 控件 ID。
+ * @brief 创建并初始化一个文件内容树表。
+ * @param tree 接收所创建窗口的 CommonCode 树表对象。
  * @param parent 父窗口。
  * @param instance 应用实例。
- * @return 创建成功时返回窗口句柄。
+ * @param id 控件 ID。
+ * @return 控件及全部显示列创建成功时返回 true。
  */
-HWND CreateControl(const wchar_t* className, const wchar_t* text, DWORD style, int id, HWND parent, HINSTANCE instance)
+bool CreateTreeList(kuodafu::TreeListViewCtrl& tree, HWND parent, HINSTANCE instance, int id)
 {
-    HWND control = CreateWindowExW(0, className, text, style, 0, 0, 0, 0, parent,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
-    if (control)
+    HWND treeWindow = CreateWindowExW(WS_EX_CLIENTEDGE, TREELISTVIEW_CLASSW, L"",
+                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS
+                                      | TLVS_HASLINES | TLVS_HASBUTTONS | TLVS_FULLROWSELECT | TLVS_TRACKSELECT,
+                                      0, 0, 0, 0, parent,
+                                      reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
+    if (!treeWindow)
     {
-        SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        return false;
     }
-    return control;
-}
-
-/**
- * @brief 添加一个标准列表视图列。
- * @param list 列表视图句柄。
- * @param index 列索引。
- * @param title 列标题。
- * @param width 初始像素宽度。
- */
-void AddListColumn(HWND list, int index, const wchar_t* title, int width)
-{
-    LVCOLUMNW column{};
-    column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
-    column.pszText = const_cast<wchar_t*>(title);
-    column.cx = width;
-    column.iSubItem = index;
-    ListView_InsertColumn(list, index, &column);
+    tree.Attach(treeWindow);
+    tree.SetExtendedStyle(TLVS_EX_GRIDLINES | TLVS_EX_DOUBLEBUFFER | TLVS_EX_HEADER,
+        TLVS_EX_GRIDLINES | TLVS_EX_DOUBLEBUFFER | TLVS_EX_HEADER);
+    return tree.InsertColumn(0, 220, TLVCFMT_LEFT, 0, 80, 0, L"文件名") >= 0 &&
+        tree.InsertColumn(1, 380, TLVCFMT_LEFT, 0, 80, 0, L"路径") >= 0 &&
+        tree.InsertColumn(2, 110, TLVCFMT_RIGHT, 0, 60, 0, L"大小") >= 0 &&
+        tree.InsertColumn(3, 155, TLVCFMT_LEFT, 0, 120, 0, L"修改时间") >= 0;
 }
 
 /**
@@ -97,21 +92,35 @@ const wchar_t* GetRecordStatus(const LinkRecord& record)
 
 struct AppController::Controls
 {
-    HWND sourceLabel{};
-    HWND sourceEdit{};
-    HWND targetLabel{};
-    HWND targetEdit{};
-    HWND tab{};
-    HWND history{};
-    HWND status{};
-    kuodafu::TreeListViewCtrl tree;
-    FileTreeModel treeModel;
-    LinkStorage storage;
-    std::vector<LinkRecord> records;
-    LinkSettings settings;
-    std::wstring previewPath;
-    std::wstring displayText;
-    bool restoringSettings{};
+    kuodafu::CStatic sourceLabel;                // A 路径编辑框前的说明文本。
+    kuodafu::CEdit sourceEdit;                   // 输入程序继续读取位置的 A 路径。
+    kuodafu::CButton sourceFileButton;           // 为 A 路径选择文件的“文件...”按钮。
+    kuodafu::CButton sourceFolderButton;         // 为 A 路径选择目录的“目录...”按钮。
+    kuodafu::CStatic targetLabel;                // B 路径编辑框前的说明文本。
+    kuodafu::CEdit targetEdit;                   // 输入数据实际存储位置的 B 路径。
+    kuodafu::CButton targetFileButton;           // 为 B 路径选择文件的“文件...”按钮。
+    kuodafu::CButton targetFolderButton;         // 为 B 路径选择目录的“目录...”按钮。
+    kuodafu::CButton createLinkButton;           // 执行“创建链接”命令的按钮。
+    kuodafu::CButton moveAndLinkButton;          // 执行“移动数据并创建链接”命令的按钮。
+    kuodafu::CButton checkUsageButton;           // 执行“检查文件占用”命令的按钮。
+    kuodafu::CButton refreshTreeButton;          // 同时刷新 A、B 路径内容的按钮。
+    kuodafu::CTab tab;                           // 在目录内容和历史链接之间切换的标签页。
+    kuodafu::CStatic sourceTreeLabel;            // 上方 A 路径内容树表的标题。
+    kuodafu::TreeListViewCtrl sourceTree;        // 展示 A 路径内容的树表控件。
+    kuodafu::CStatic targetTreeLabel;            // 下方 B 路径内容树表的标题。
+    kuodafu::TreeListViewCtrl targetTree;        // 展示 B 路径内容的树表控件。
+    kuodafu::CListView history;                  // 展示链接创建历史的列表控件。
+    kuodafu::CButton openHistoryButton;          // 打开选中历史链接路径的按钮。
+    kuodafu::CButton deleteHistoryButton;        // 删除选中历史记录的按钮。
+    kuodafu::CStatic status;                     // 展示最近操作结果的底部状态文本。
+    FileTreeModel sourceTreeModel;               // 保存 A 路径树表的虚拟节点数据。
+    FileTreeModel targetTreeModel;               // 保存 B 路径树表的虚拟节点数据。
+    LinkStorage storage;                         // 负责配置和链接历史的 JSON 持久化。
+    std::vector<LinkRecord> records;             // 保存当前已加载的链接历史记录。
+    LinkSettings settings;                       // 保存 A、B 路径编辑框的配置值。
+    std::wstring sourceDisplayText;              // 暂存 A 路径树表通知返回的单元格文本。
+    std::wstring targetDisplayText;              // 暂存 B 路径树表通知返回的单元格文本。
+    bool restoringSettings{};                    // 标记正在恢复配置，避免触发重复保存。
 };
 
 AppController::AppController(HWND window, HINSTANCE instance) : m_window(window), m_instance(instance)
@@ -123,7 +132,8 @@ AppController::~AppController()
     if (m_controls)
     {
         // 子窗口在 WM_NCDESTROY 前已销毁，先解绑句柄以避免基础封装访问失效窗口。
-        m_controls->tree.Detach();
+        m_controls->sourceTree.Detach();
+        m_controls->targetTree.Detach();
     }
     delete m_controls;
     kuodafu::TreeListViewCtrl::Unregister(m_instance);
@@ -144,64 +154,76 @@ bool AppController::Initialize()
         return false;
     }
 
-    m_controls->sourceLabel = CreateControl(L"STATIC", L"链接路径（A，程序继续读取的位置）", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE, 0, m_window, m_instance);
-    m_controls->sourceEdit = CreateControl(L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
-        IdSourceEdit, m_window, m_instance);
-    CreateControl(L"BUTTON", L"文件...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, IdSourceFile, m_window, m_instance);
-    CreateControl(L"BUTTON", L"目录...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, IdSourceFolder, m_window, m_instance);
-
-    m_controls->targetLabel = CreateControl(L"STATIC", L"实际存储路径（B，数据所在的位置）", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE, 0, m_window, m_instance);
-    m_controls->targetEdit = CreateControl(L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
-        IdTargetEdit, m_window, m_instance);
-    CreateControl(L"BUTTON", L"文件...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, IdTargetFile, m_window, m_instance);
-    CreateControl(L"BUTTON", L"目录...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, IdTargetFolder, m_window, m_instance);
-
-    CreateControl(L"BUTTON", L"创建链接", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, IdCreateLink, m_window, m_instance);
-    CreateControl(L"BUTTON", L"移动数据并创建链接", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, IdMoveAndLink, m_window, m_instance);
-    CreateControl(L"BUTTON", L"检查文件占用", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, IdCheckUsage, m_window, m_instance);
-    CreateControl(L"BUTTON", L"刷新目录", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, IdRefreshTree, m_window, m_instance);
-
-    m_controls->tab = CreateControl(WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, IdTab, m_window, m_instance);
-    TCITEMW page{};
-    page.mask = TCIF_TEXT;
-    page.pszText = const_cast<wchar_t*>(L"目录内容");
-    TabCtrl_InsertItem(m_controls->tab, 0, &page);
-    page.pszText = const_cast<wchar_t*>(L"历史链接");
-    TabCtrl_InsertItem(m_controls->tab, 1, &page);
-
-    HWND treeWindow = CreateWindowExW(WS_EX_CLIENTEDGE, TREELISTVIEW_CLASSW, L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | TLVS_HASLINES | TLVS_HASBUTTONS | TLVS_FULLROWSELECT | TLVS_TRACKSELECT,
-        0, 0, 0, 0, m_window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IdTree)), m_instance, nullptr);
-    if (!treeWindow)
+    const DWORD labelStyle = WS_VISIBLE | SS_CENTERIMAGE;
+    const DWORD editStyle = WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL;
+    const DWORD buttonStyle = WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON;
+    if (!m_controls->sourceLabel.create(0, L"链接路径（A，程序继续读取的位置）", labelStyle,
+            0, 0, 0, 0, m_window) ||
+        !m_controls->sourceEdit.create(0, L"", editStyle,
+            0, 0, 0, 0, m_window, IdSourceEdit) ||
+        !m_controls->sourceFileButton.create(0, L"文件...", buttonStyle,
+            0, 0, 0, 0, m_window, IdSourceFile) ||
+        !m_controls->sourceFolderButton.create(0, L"目录...", buttonStyle,
+            0, 0, 0, 0, m_window, IdSourceFolder) ||
+        !m_controls->targetLabel.create(0, L"实际存储路径（B，数据所在的位置）", labelStyle,
+            0, 0, 0, 0, m_window) ||
+        !m_controls->targetEdit.create(0, L"", editStyle,
+            0, 0, 0, 0, m_window, IdTargetEdit) ||
+        !m_controls->targetFileButton.create(0, L"文件...", buttonStyle,
+            0, 0, 0, 0, m_window, IdTargetFile) ||
+        !m_controls->targetFolderButton.create(0, L"目录...", buttonStyle,
+            0, 0, 0, 0, m_window, IdTargetFolder) ||
+        !m_controls->createLinkButton.create(0, L"创建链接", WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+            0, 0, 0, 0, m_window, IdCreateLink) ||
+        !m_controls->moveAndLinkButton.create(0, L"移动数据并创建链接", buttonStyle,
+            0, 0, 0, 0, m_window, IdMoveAndLink) ||
+        !m_controls->checkUsageButton.create(0, L"检查文件占用", buttonStyle,
+            0, 0, 0, 0, m_window, IdCheckUsage) ||
+        !m_controls->refreshTreeButton.create(0, L"刷新目录", buttonStyle,
+            0, 0, 0, 0, m_window, IdRefreshTree))
     {
         return false;
     }
-    m_controls->tree.Attach(treeWindow);
-    m_controls->tree.SetExtendedStyle(TLVS_EX_GRIDLINES | TLVS_EX_DOUBLEBUFFER | TLVS_EX_HEADER, TLVS_EX_GRIDLINES | TLVS_EX_DOUBLEBUFFER | TLVS_EX_HEADER);
-    m_controls->tree.InsertColumn(0, 220, TLVCFMT_LEFT, 0, 80, 0, L"文件名");
-    m_controls->tree.InsertColumn(1, 380, TLVCFMT_LEFT, 0, 80, 0, L"路径");
-    m_controls->tree.InsertColumn(2, 110, TLVCFMT_RIGHT, 0, 60, 0, L"大小");
-    m_controls->tree.InsertColumn(3, 155, TLVCFMT_LEFT, 0, 120, 0, L"修改时间");
+    m_controls->moveAndLinkButton.hide();
+    if (!m_controls->tab.create(0, L"", WS_VISIBLE | WS_TABSTOP,
+            0, 0, 0, 0, m_window, IdTab) ||
+        m_controls->tab.InsertItem(0, L"目录内容") < 0 ||
+        m_controls->tab.InsertItem(1, L"历史链接") < 0 ||
+        !m_controls->sourceTreeLabel.create(0, L"A 路径内容", labelStyle,
+            0, 0, 0, 0, m_window) ||
+        !CreateTreeList(m_controls->sourceTree, m_window, m_instance, IdSourceTree) ||
+        !m_controls->targetTreeLabel.create(0, L"B 路径内容", labelStyle,
+            0, 0, 0, 0, m_window) ||
+        !CreateTreeList(m_controls->targetTree, m_window, m_instance, IdTargetTree))
+    {
+        return false;
+    }
 
-    m_controls->history = CreateControl(WC_LISTVIEWW, L"", WS_CHILD | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
-        IdHistoryList, m_window, m_instance);
-    ListView_SetExtendedListViewStyle(m_controls->history, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
-    AddListColumn(m_controls->history, 0, L"链接路径", 260);
-    AddListColumn(m_controls->history, 1, L"实际存储路径", 260);
-    AddListColumn(m_controls->history, 2, L"类型", 75);
-    AddListColumn(m_controls->history, 3, L"创建时间", 145);
-    AddListColumn(m_controls->history, 4, L"状态", 85);
-    CreateControl(L"BUTTON", L"打开路径", WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON, IdOpenHistory, m_window, m_instance);
-    CreateControl(L"BUTTON", L"删除记录", WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON, IdDeleteHistory, m_window, m_instance);
-
-    m_controls->status = CreateControl(L"STATIC", L"就绪。选择 A、B 路径后可以创建链接或迁移数据。", WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP,
-        IdStatus, m_window, m_instance);
+    if (!m_controls->history.create(WS_EX_CLIENTEDGE, L"",
+                                    WS_TABSTOP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
+                                    0, 0, 0, 0, m_window, IdHistoryList) ||
+        !m_controls->openHistoryButton.create(0, L"打开路径", WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 0, m_window, IdOpenHistory) ||
+        !m_controls->deleteHistoryButton.create(0, L"删除记录", WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 0, m_window, IdDeleteHistory) ||
+        !m_controls->status.create(0, L"就绪。选择 A、B 路径后可以创建链接或迁移数据。", WS_VISIBLE | SS_LEFTNOWORDWRAP, 0, 0, 0, 0, m_window, IdStatus))
+    {
+        return false;
+    }
+    m_controls->history.SetListStyle(LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
+    m_controls->history.InsertColumn(0, L"链接路径", 260);
+    m_controls->history.InsertColumn(1, L"实际存储路径", 260);
+    m_controls->history.InsertColumn(2, L"类型", 75);
+    m_controls->history.InsertColumn(3, L"创建时间", 145);
+    m_controls->history.InsertColumn(4, L"状态", 85);
 
     std::wstring storageError;
     if (!m_controls->storage.Load(m_controls->records, m_controls->settings, storageError))
     {
         SetStatus(storageError);
     }
+
+    //SetWindowPos(m_controls->sourceTree, HWND_TOP);
+    SetWindowPos(m_controls->tab, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
+
     RestoreSettings();
     RefreshHistoryList();
     ShowPage(0);
@@ -249,17 +271,27 @@ LRESULT AppController::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam)
         const NMHDR* header = reinterpret_cast<const NMHDR*>(lParam);
         if (header && header->idFrom == IdTab && header->code == TCN_SELCHANGE)
         {
-            ShowPage(TabCtrl_GetCurSel(m_controls->tab));
+            ShowPage(m_controls->tab.GetCurSel());
             return 0;
         }
-        if (header && header->idFrom == IdTree && header->code == TLVN_GETDISPINFO)
+        if (header && header->idFrom == IdSourceTree && header->code == TLVN_GETDISPINFO)
         {
-            ProvideTreeDisplayInfo(reinterpret_cast<void*>(lParam));
+            ProvideTreeDisplayInfo(true, reinterpret_cast<void*>(lParam));
             return 0;
         }
-        if (header && header->idFrom == IdTree && header->code == TLVN_RCLICK)
+        if (header && header->idFrom == IdTargetTree && header->code == TLVN_GETDISPINFO)
         {
-            ShowTreeContextMenu(reinterpret_cast<void*>(lParam));
+            ProvideTreeDisplayInfo(false, reinterpret_cast<void*>(lParam));
+            return 0;
+        }
+        if (header && header->idFrom == IdSourceTree && header->code == TLVN_RCLICK)
+        {
+            ShowTreeContextMenu(true, reinterpret_cast<void*>(lParam));
+            return 0;
+        }
+        if (header && header->idFrom == IdTargetTree && header->code == TLVN_RCLICK)
+        {
+            ShowTreeContextMenu(false, reinterpret_cast<void*>(lParam));
             return 0;
         }
         break;
@@ -300,70 +332,92 @@ void AppController::Layout()
     const int folderButtonX = fileButtonX + buttonWidth + 4;
 
     int y = margin;
-    MoveWindow(m_controls->sourceLabel, margin, y, labelWidth - 8, rowHeight, TRUE);
-    MoveWindow(m_controls->sourceEdit, inputX, y, editWidth, rowHeight, TRUE);
-    MoveWindow(GetDlgItem(m_window, IdSourceFile), fileButtonX, y, buttonWidth, rowHeight, TRUE);
-    MoveWindow(GetDlgItem(m_window, IdSourceFolder), folderButtonX, y, buttonWidth, rowHeight, TRUE);
+    m_controls->sourceLabel.Move(margin, y, labelWidth - 8, rowHeight);
+    m_controls->sourceEdit.Move(inputX, y, editWidth, rowHeight);
+    m_controls->sourceFileButton.Move(fileButtonX, y, buttonWidth, rowHeight);
+    m_controls->sourceFolderButton.Move(folderButtonX, y, buttonWidth, rowHeight);
     y += rowHeight + 8;
-    MoveWindow(m_controls->targetLabel, margin, y, labelWidth - 8, rowHeight, TRUE);
-    MoveWindow(m_controls->targetEdit, inputX, y, editWidth, rowHeight, TRUE);
-    MoveWindow(GetDlgItem(m_window, IdTargetFile), fileButtonX, y, buttonWidth, rowHeight, TRUE);
-    MoveWindow(GetDlgItem(m_window, IdTargetFolder), folderButtonX, y, buttonWidth, rowHeight, TRUE);
+    m_controls->targetLabel.Move(margin, y, labelWidth - 8, rowHeight);
+    m_controls->targetEdit.Move(inputX, y, editWidth, rowHeight);
+    m_controls->targetFileButton.Move(fileButtonX, y, buttonWidth, rowHeight);
+    m_controls->targetFolderButton.Move(folderButtonX, y, buttonWidth, rowHeight);
     y += rowHeight + 10;
-    MoveWindow(GetDlgItem(m_window, IdCreateLink), inputX, y, 108, rowHeight, TRUE);
-    MoveWindow(GetDlgItem(m_window, IdMoveAndLink), inputX + 116, y, 160, rowHeight, TRUE);
-    MoveWindow(GetDlgItem(m_window, IdCheckUsage), inputX + 284, y, 116, rowHeight, TRUE);
-    MoveWindow(GetDlgItem(m_window, IdRefreshTree), inputX + 408, y, 98, rowHeight, TRUE);
+    m_controls->createLinkButton.Move(inputX, y, 108, rowHeight);
+    if (0)
+    {
+        m_controls->moveAndLinkButton.Move(inputX + 116, y, 160, rowHeight);
+        m_controls->checkUsageButton.Move(inputX + 284, y, 116, rowHeight);
+        m_controls->refreshTreeButton.Move(inputX + 408, y, 98, rowHeight);
+    }
+    else
+    {
+        m_controls->checkUsageButton.Move(inputX + 116, y, 116, rowHeight);
+        m_controls->refreshTreeButton.Move(inputX + 240, y, 98, rowHeight);
+    }
     y += rowHeight + 12;
 
     const int statusHeight = 25;
     const int tabHeight = (std::max)(160, height - y - statusHeight - margin);
-    MoveWindow(m_controls->tab, margin, y, width - margin * 2, tabHeight, TRUE);
+    m_controls->tab.Move(margin, y, width - margin * 2, tabHeight);
     RECT page{};
-    GetClientRect(m_controls->tab, &page);
-    TabCtrl_AdjustRect(m_controls->tab, FALSE, &page);
-    MapWindowPoints(m_controls->tab, m_window, reinterpret_cast<POINT*>(&page), 2);
+    m_controls->tab.GetClientRect(&page);
+    TabCtrl_AdjustRect(m_controls->tab.GetWindow(), FALSE, &page);
+    MapWindowPoints(m_controls->tab.GetWindow(), m_window, reinterpret_cast<POINT*>(&page), 2);
+    const int pageWidth = (std::max)(0, static_cast<int>(page.right - page.left));
+    const int pageHeight = (std::max)(0, static_cast<int>(page.bottom - page.top));
+    const int treeLabelHeight = pageHeight >= 80 ? 22 : 0;
+    const int treeGap = pageHeight >= 80 ? 8 : 0;
+    const int totalTreeHeight = (std::max)(0, pageHeight - treeLabelHeight * 2 - treeGap);
+    const int sourceTreeHeight = totalTreeHeight / 2;
+    const int targetLabelY = page.top + treeLabelHeight + sourceTreeHeight + treeGap;
+
+    // 目录内容页按上 A、下 B 排列，两边始终平分当前可用高度。
+    m_controls->sourceTreeLabel.Move(page.left, page.top, pageWidth, treeLabelHeight);
+    m_controls->sourceTree.Move(page.left, page.top + treeLabelHeight, pageWidth, sourceTreeHeight);
+    m_controls->targetTreeLabel.Move(page.left, targetLabelY, pageWidth, treeLabelHeight);
+    m_controls->targetTree.Move(page.left, targetLabelY + treeLabelHeight,
+        pageWidth, totalTreeHeight - sourceTreeHeight);
+
     const int actionHeight = rowHeight + 8;
-    MoveWindow(m_controls->tree.GetWindow(), page.left, page.top, page.right - page.left, page.bottom - page.top, TRUE);
-    MoveWindow(m_controls->history, page.left, page.top, page.right - page.left,
-        (std::max)(40, static_cast<int>(page.bottom - page.top) - actionHeight), TRUE);
-    MoveWindow(GetDlgItem(m_window, IdOpenHistory), page.left, page.bottom - rowHeight, 98, rowHeight, TRUE);
-    MoveWindow(GetDlgItem(m_window, IdDeleteHistory), page.left + 106, page.bottom - rowHeight, 98, rowHeight, TRUE);
-    MoveWindow(m_controls->status, margin, height - statusHeight, width - margin * 2, statusHeight, TRUE);
+    m_controls->history.Move(page.left, page.top, pageWidth,
+        (std::max)(40, pageHeight - actionHeight));
+    m_controls->openHistoryButton.Move(page.left, page.bottom - rowHeight, 98, rowHeight);
+    m_controls->deleteHistoryButton.Move(page.left + 106, page.bottom - rowHeight, 98, rowHeight);
+    m_controls->status.Move(margin, height - statusHeight, width - margin * 2, statusHeight);
 }
 
 void AppController::ExecuteCommand(WORD command)
 {
     switch (command)
     {
-    case IdSourceFile:
-        PickFile(m_controls->sourceEdit, L"选择链接路径中的文件", true);
+    case IdSourceFile: // A 路径“文件...”按钮
+        PickFile(m_controls->sourceEdit, L"选择链接路径中的文件");
         break;
-    case IdSourceFolder:
-        PickFolder(m_controls->sourceEdit, L"选择链接路径中的目录", true);
+    case IdSourceFolder: // A 路径“目录...”按钮
+        PickFolder(m_controls->sourceEdit, L"选择链接路径中的目录");
         break;
-    case IdTargetFile:
-        PickFile(m_controls->targetEdit, L"选择实际存储文件", true);
+    case IdTargetFile: // B 路径“文件...”按钮
+        PickFile(m_controls->targetEdit, L"选择实际存储文件");
         break;
-    case IdTargetFolder:
-        PickFolder(m_controls->targetEdit, L"选择实际存储目录", true);
+    case IdTargetFolder: // B 路径“目录...”按钮
+        PickFolder(m_controls->targetEdit, L"选择实际存储目录");
         break;
-    case IdCreateLink:
+    case IdCreateLink: // “创建链接”按钮
         CreateLink(false);
         break;
-    case IdMoveAndLink:
+    case IdMoveAndLink: // “移动数据并创建链接”按钮
         CreateLink(true);
         break;
-    case IdCheckUsage:
+    case IdCheckUsage: // “检查文件占用”按钮
         CheckSourcePathUsage();
         break;
-    case IdRefreshTree:
+    case IdRefreshTree: // “刷新目录”按钮
         RefreshTree();
         break;
-    case IdDeleteHistory:
+    case IdDeleteHistory: // “删除记录”按钮
         DeleteSelectedHistoryRecord();
         break;
-    case IdOpenHistory:
+    case IdOpenHistory: // “打开路径”按钮
         OpenSelectedHistoryPath();
         break;
     default:
@@ -371,7 +425,7 @@ void AppController::ExecuteCommand(WORD command)
     }
 }
 
-void AppController::PickFile(HWND edit, const wchar_t* title, bool previewSelection)
+void AppController::PickFile(kuodafu::CEdit& edit, const wchar_t* title)
 {
     std::wstring selected;
     {
@@ -382,17 +436,13 @@ void AppController::PickFile(HWND edit, const wchar_t* title, bool previewSelect
     CoUninitialize();
     if (!selected.empty())
     {
-        SetWindowTextW(edit, selected.c_str());
+        edit.SetWindowTextW(selected.c_str());
         ScheduleSettingsSave();
-        if (previewSelection)
-        {
-            m_controls->previewPath = selected;
-            RefreshTree();
-        }
+        RefreshTree();
     }
 }
 
-void AppController::PickFolder(HWND edit, const wchar_t* title, bool previewSelection)
+void AppController::PickFolder(kuodafu::CEdit& edit, const wchar_t* title)
 {
     std::wstring selected;
     {
@@ -403,58 +453,79 @@ void AppController::PickFolder(HWND edit, const wchar_t* title, bool previewSele
     CoUninitialize();
     if (!selected.empty())
     {
-        SetWindowTextW(edit, selected.c_str());
+        edit.SetWindowTextW(selected.c_str());
         ScheduleSettingsSave();
-        if (previewSelection)
-        {
-            m_controls->previewPath = selected;
-            RefreshTree();
-        }
+        RefreshTree();
     }
 }
 
 void AppController::RefreshTree()
 {
-    std::wstring path = m_controls->previewPath;
-    if (path.empty())
+    const std::wstring sourcePath = m_controls->sourceEdit.GetTextW();
+    const std::wstring targetPath = m_controls->targetEdit.GetTextW();
+
+
+    m_controls->targetTreeLabel.SetWindowTextW((L"A路径  \"" + targetPath + L"\"  内容: ").c_str());
+    m_controls->sourceTreeLabel.SetWindowTextW((L"B路径  \"" + sourcePath + L"\"  内容: ").c_str());
+
+    std::wstring sourceError;
+    std::wstring targetError;
+    const bool sourceLoaded = RefreshTreePane(true, sourcePath, sourceError);
+    const bool targetLoaded = RefreshTreePane(false, targetPath, targetError);
+
+    if (sourceLoaded && targetLoaded && sourceError.empty() && targetError.empty())
     {
-        path = GetWindowText(m_controls->sourceEdit);
-        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES)
-        {
-            path = GetWindowText(m_controls->targetEdit);
-        }
-    }
-    std::wstring error;
-    if (!m_controls->treeModel.Load(path, error))
-    {
-        m_controls->tree.DeleteAllItems();
-        SetStatus(error);
+        SetStatus(L"A、B 路径内容已刷新。");
         return;
     }
-    PopulateTree();
-    SetStatus(error.empty() ? L"目录内容已刷新。" : L"目录内容已刷新，但有部分路径无法读取：" + error);
+
+    // 两个树表独立加载，一个路径失败时仍保留另一个路径已经成功读取的内容。
+    std::wstring status = sourceLoaded
+        ? (sourceError.empty() ? L"A 路径已刷新。" : L"A 路径已刷新，但有部分内容无法读取：" + sourceError)
+        : L"A 路径刷新失败：" + sourceError;
+    status += targetLoaded
+        ? (targetError.empty() ? L" B 路径已刷新。" : L" B 路径已刷新，但有部分内容无法读取：" + targetError)
+        : L" B 路径刷新失败：" + targetError;
+    SetStatus(status);
 }
 
-void AppController::PopulateTree()
+bool AppController::RefreshTreePane(bool sourceTree, const std::wstring& path, std::wstring& error)
 {
-    m_controls->tree.DeleteAllItems();
-    const std::size_t root = m_controls->treeModel.RootIndex();
+    FileTreeModel& model = sourceTree ? m_controls->sourceTreeModel : m_controls->targetTreeModel;
+    kuodafu::TreeListViewCtrl& tree = sourceTree ? m_controls->sourceTree : m_controls->targetTree;
+    if (!model.Load(path, error))
+    {
+        tree.DeleteAllItems();
+        return false;
+    }
+    PopulateTree(sourceTree);
+    return true;
+}
+
+void AppController::PopulateTree(bool sourceTree)
+{
+    kuodafu::TreeListViewCtrl& tree = sourceTree ? m_controls->sourceTree : m_controls->targetTree;
+    FileTreeModel& model = sourceTree ? m_controls->sourceTreeModel : m_controls->targetTreeModel;
+    tree.DeleteAllItems();
+    const std::size_t root = model.RootIndex();
     if (root != static_cast<std::size_t>(-1))
     {
-        InsertTreeNode(root, nullptr);
+        InsertTreeNode(sourceTree, root, nullptr);
     }
 }
 
-void* AppController::InsertTreeNode(std::size_t index, void* parent)
+void* AppController::InsertTreeNode(bool sourceTree, std::size_t index, void* parent)
 {
-    const FileTreeNode* node = m_controls->treeModel.GetNode(index);
+    kuodafu::TreeListViewCtrl& tree = sourceTree ? m_controls->sourceTree : m_controls->targetTree;
+    FileTreeModel& model = sourceTree ? m_controls->sourceTreeModel : m_controls->targetTreeModel;
+    const FileTreeNode* node = model.GetNode(index);
     if (!node)
     {
         return nullptr;
     }
     // 控件只保存稳定索引与父子关系；所有文本由 TLVN_GETDISPINFO 从模型按需读取。
     const UINT state = node->isDirectory ? TLVIS_EXPANDED : 0;
-    HTLVITEM item = m_controls->tree.InsertItem(reinterpret_cast<HTLVITEM>(parent), static_cast<LPARAM>(index + 1),
+    HTLVITEM item = tree.InsertItem(reinterpret_cast<HTLVITEM>(parent), static_cast<LPARAM>(index + 1),
         state, 0xFFFFFFFFU, 0, node->children.empty() ? 0 : 1);
     if (!item)
     {
@@ -462,28 +533,30 @@ void* AppController::InsertTreeNode(std::size_t index, void* parent)
     }
     for (const std::size_t child : node->children)
     {
-        InsertTreeNode(child, item);
+        InsertTreeNode(sourceTree, child, item);
     }
     return item;
 }
 
-void AppController::ProvideTreeDisplayInfo(void* notification)
+void AppController::ProvideTreeDisplayInfo(bool sourceTree, void* notification)
 {
     auto* info = static_cast<NMTLVGETDISPINFO*>(notification);
     if (!info || (info->requestMask & TLVDIF_TEXT) == 0 || info->item.isVirtualSubItem || info->item.lParam == 0)
     {
         return;
     }
+    FileTreeModel& model = sourceTree ? m_controls->sourceTreeModel : m_controls->targetTreeModel;
+    std::wstring& displayText = sourceTree ? m_controls->sourceDisplayText : m_controls->targetDisplayText;
     const std::size_t index = static_cast<std::size_t>(info->item.lParam - 1);
-    m_controls->displayText = m_controls->treeModel.GetCellText(index, info->iSubItem);
-    info->pszText = m_controls->displayText.c_str();
-    info->cchText = static_cast<int>(m_controls->displayText.size());
+    displayText = model.GetCellText(index, info->iSubItem);
+    info->pszText = displayText.c_str();
+    info->cchText = static_cast<int>(displayText.size());
     info->mask |= TLVDIF_TEXT;
 }
 
 void AppController::RefreshHistoryList()
 {
-    ListView_DeleteAllItems(m_controls->history);
+    m_controls->history.DeleteAllItems();
     for (std::size_t index = 0; index < m_controls->records.size(); ++index)
     {
         const LinkRecord& record = m_controls->records[index];
@@ -492,18 +565,18 @@ void AppController::RefreshHistoryList()
         item.iItem = static_cast<int>(index);
         item.pszText = const_cast<wchar_t*>(record.linkPath.c_str());
         item.lParam = static_cast<LPARAM>(index);
-        const int row = ListView_InsertItem(m_controls->history, &item);
-        ListView_SetItemText(m_controls->history, row, 1, const_cast<wchar_t*>(record.targetPath.c_str()));
-        ListView_SetItemText(m_controls->history, row, 2, const_cast<wchar_t*>(record.type == LinkType::Directory ? L"目录" : L"文件"));
-        ListView_SetItemText(m_controls->history, row, 3, const_cast<wchar_t*>(record.createdAt.c_str()));
-        ListView_SetItemText(m_controls->history, row, 4, const_cast<wchar_t*>(GetRecordStatus(record)));
+        const int row = m_controls->history.InsertItem(&item);
+        m_controls->history.SetItemText(row, 1, record.targetPath.c_str());
+        m_controls->history.SetItemText(row, 2, record.type == LinkType::Directory ? L"目录" : L"文件");
+        m_controls->history.SetItemText(row, 3, record.createdAt.c_str());
+        m_controls->history.SetItemText(row, 4, GetRecordStatus(record));
     }
 }
 
 void AppController::CreateLink(bool moveData)
 {
-    const std::wstring source = GetWindowText(m_controls->sourceEdit);
-    const std::wstring target = GetWindowText(m_controls->targetEdit);
+    const std::wstring source = m_controls->sourceEdit.GetTextW();
+    const std::wstring target = m_controls->targetEdit.GetTextW();
     LinkOperationResult result = moveData
         ? LinkService::MoveDataAndCreateLink(source, target)
         : LinkService::CreateLink(source, target);
@@ -549,13 +622,12 @@ void AppController::CreateLink(bool moveData)
             : result.message + L" 已写入历史记录。");
     }
     RefreshHistoryList();
-    m_controls->previewPath = LinkService::NormalizePath(target);
     RefreshTree();
 }
 
 void AppController::CheckSourcePathUsage()
 {
-    const std::wstring source = GetWindowText(m_controls->sourceEdit);
+    const std::wstring source = m_controls->sourceEdit.GetTextW();
     const PathUsageCheckResult result = LinkService::CheckPathUsage(source);
     SetStatus(result.message);
     const UINT icon = result.success && !result.inUse ? MB_ICONINFORMATION : MB_ICONWARNING;
@@ -569,8 +641,8 @@ void AppController::ScheduleSettingsSave()
         return;
     }
     // 先同步内存中的设置，让随后立即执行的创建链接或删除记录也带上最新路径。
-    m_controls->settings.sourcePath = GetWindowText(m_controls->sourceEdit);
-    m_controls->settings.targetPath = GetWindowText(m_controls->targetEdit);
+    m_controls->settings.sourcePath = m_controls->sourceEdit.GetTextW();
+    m_controls->settings.targetPath = m_controls->targetEdit.GetTextW();
     // 编辑框可能连续产生多个 EN_CHANGE，定时器只保留最后一次写盘请求。
     SetTimer(m_window, SettingsSaveTimer, SettingsSaveDelayMs, nullptr);
 }
@@ -582,8 +654,8 @@ bool AppController::SaveCurrentSettings(bool reportError)
         return false;
     }
 
-    m_controls->settings.sourcePath = GetWindowText(m_controls->sourceEdit);
-    m_controls->settings.targetPath = GetWindowText(m_controls->targetEdit);
+    m_controls->settings.sourcePath = m_controls->sourceEdit.GetTextW();
+    m_controls->settings.targetPath = m_controls->targetEdit.GetTextW();
     std::wstring error;
     if (m_controls->storage.Save(m_controls->records, m_controls->settings, error))
     {
@@ -607,28 +679,21 @@ void AppController::RestoreSettings()
 
     // SetWindowTextW 会发送 EN_CHANGE，恢复期间禁止把尚未完成的恢复值再次写回磁盘。
     m_controls->restoringSettings = true;
-    SetWindowTextW(m_controls->sourceEdit, m_controls->settings.sourcePath.c_str());
-    SetWindowTextW(m_controls->targetEdit, m_controls->settings.targetPath.c_str());
+    m_controls->sourceEdit.SetWindowTextW(m_controls->settings.sourcePath.c_str());
+    m_controls->targetEdit.SetWindowTextW(m_controls->settings.targetPath.c_str());
     m_controls->restoringSettings = false;
 
-    const auto pathExists = [](const std::wstring& path) {
-        return !path.empty() && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
-    };
-    if (pathExists(m_controls->settings.sourcePath))
-    {
-        m_controls->previewPath = m_controls->settings.sourcePath;
-    }
-    else if (pathExists(m_controls->settings.targetPath))
-    {
-        m_controls->previewPath = m_controls->settings.targetPath;
-    }
-    if (!m_controls->previewPath.empty())
+    const bool sourceExists = !m_controls->settings.sourcePath.empty() &&
+        GetFileAttributesW(m_controls->settings.sourcePath.c_str()) != INVALID_FILE_ATTRIBUTES;
+    const bool targetExists = !m_controls->settings.targetPath.empty() &&
+        GetFileAttributesW(m_controls->settings.targetPath.c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (sourceExists || targetExists)
     {
         RefreshTree();
     }
 }
 
-void AppController::ShowTreeContextMenu(void* notification)
+void AppController::ShowTreeContextMenu(bool sourceTree, void* notification)
 {
     const auto* mouse = static_cast<const NMTLVMOUSE*>(notification);
     if (!mouse || mouse->hit.item.lParam <= 0 || (mouse->hit.flags & TLVHT_NOWHERE) != 0)
@@ -636,12 +701,14 @@ void AppController::ShowTreeContextMenu(void* notification)
         return;
     }
 
+    kuodafu::TreeListViewCtrl& tree = sourceTree ? m_controls->sourceTree : m_controls->targetTree;
+    FileTreeModel& model = sourceTree ? m_controls->sourceTreeModel : m_controls->targetTreeModel;
     const std::size_t nodeIndex = static_cast<std::size_t>(mouse->hit.item.lParam - 1);
-    if (!m_controls->treeModel.GetNode(nodeIndex))
+    if (!model.GetNode(nodeIndex))
     {
         return;
     }
-    m_controls->tree.SelectItem(&mouse->hit.item);
+    tree.SelectItem(&mouse->hit.item);
 
     HMENU menu = CreatePopupMenu();
     if (!menu)
@@ -652,7 +719,7 @@ void AppController::ShowTreeContextMenu(void* notification)
     AppendMenuW(menu, MF_STRING, IdLocateTreePath, L"定位目录");
 
     POINT screenPoint = mouse->pt;
-    if (!ClientToScreen(m_controls->tree.GetWindow(), &screenPoint))
+    if (!ClientToScreen(tree.GetWindow(), &screenPoint))
     {
         DestroyMenu(menu);
         SetStatus(L"无法获取树节点菜单位置。");
@@ -663,13 +730,14 @@ void AppController::ShowTreeContextMenu(void* notification)
     DestroyMenu(menu);
     if (command == IdLocateTreePath)
     {
-        LocateTreePath(nodeIndex);
+        LocateTreePath(sourceTree, nodeIndex);
     }
 }
 
-void AppController::LocateTreePath(std::size_t nodeIndex)
+void AppController::LocateTreePath(bool sourceTree, std::size_t nodeIndex)
 {
-    const FileTreeNode* node = m_controls->treeModel.GetNode(nodeIndex);
+    FileTreeModel& model = sourceTree ? m_controls->sourceTreeModel : m_controls->targetTreeModel;
+    const FileTreeNode* node = model.GetNode(nodeIndex);
     if (!node || GetFileAttributesW(node->fullPath.c_str()) == INVALID_FILE_ATTRIBUTES)
     {
         SetStatus(L"所选路径不存在，无法定位。");
@@ -685,7 +753,7 @@ void AppController::LocateTreePath(std::size_t nodeIndex)
 
 void AppController::DeleteSelectedHistoryRecord()
 {
-    const int selected = ListView_GetNextItem(m_controls->history, -1, LVNI_SELECTED);
+    const int selected = m_controls->history.GetIndex();
     if (selected < 0)
     {
         SetStatus(L"请先选择要删除的历史记录。删除记录不会删除文件系统链接。");
@@ -694,7 +762,7 @@ void AppController::DeleteSelectedHistoryRecord()
     LVITEMW item{};
     item.mask = LVIF_PARAM;
     item.iItem = selected;
-    if (!ListView_GetItem(m_controls->history, &item) || static_cast<std::size_t>(item.lParam) >= m_controls->records.size())
+    if (!m_controls->history.GetItem(&item) || static_cast<std::size_t>(item.lParam) >= m_controls->records.size())
     {
         SetStatus(L"无法读取选中的历史记录。");
         return;
@@ -714,7 +782,7 @@ void AppController::DeleteSelectedHistoryRecord()
 
 void AppController::OpenSelectedHistoryPath()
 {
-    const int selected = ListView_GetNextItem(m_controls->history, -1, LVNI_SELECTED);
+    const int selected = m_controls->history.GetIndex();
     if (selected < 0)
     {
         SetStatus(L"请先选择一条历史记录。");
@@ -723,7 +791,7 @@ void AppController::OpenSelectedHistoryPath()
     LVITEMW item{};
     item.mask = LVIF_PARAM;
     item.iItem = selected;
-    if (!ListView_GetItem(m_controls->history, &item) || static_cast<std::size_t>(item.lParam) >= m_controls->records.size())
+    if (!m_controls->history.GetItem(&item) || static_cast<std::size_t>(item.lParam) >= m_controls->records.size())
     {
         SetStatus(L"无法读取选中的历史记录。");
         return;
@@ -738,30 +806,21 @@ void AppController::OpenSelectedHistoryPath()
 void AppController::ShowPage(int page)
 {
     const bool treeVisible = page == 0;
-    ShowWindow(m_controls->tree.GetWindow(), treeVisible ? SW_SHOW : SW_HIDE);
-    ShowWindow(m_controls->history, treeVisible ? SW_HIDE : SW_SHOW);
-    ShowWindow(GetDlgItem(m_window, IdOpenHistory), treeVisible ? SW_HIDE : SW_SHOW);
-    ShowWindow(GetDlgItem(m_window, IdDeleteHistory), treeVisible ? SW_HIDE : SW_SHOW);
+    m_controls->sourceTreeLabel.SetVisible(treeVisible);
+    m_controls->sourceTree.SetVisible(treeVisible);
+    m_controls->targetTreeLabel.SetVisible(treeVisible);
+    m_controls->targetTree.SetVisible(treeVisible);
+    m_controls->history.SetVisible(!treeVisible);
+    m_controls->openHistoryButton.SetVisible(!treeVisible);
+    m_controls->deleteHistoryButton.SetVisible(!treeVisible);
 }
 
 void AppController::SetStatus(const std::wstring& text)
 {
-    if (m_controls && m_controls->status)
+    if (m_controls && m_controls->status.IsWindow())
     {
-        SetWindowTextW(m_controls->status, text.c_str());
+        m_controls->status.SetWindowTextW(text.c_str());
     }
-}
-
-std::wstring AppController::GetWindowText(HWND edit)
-{
-    const int length = GetWindowTextLengthW(edit);
-    std::wstring text(static_cast<std::size_t>(length) + 1, L'\0');
-    if (length > 0)
-    {
-        ::GetWindowTextW(edit, text.data(), length + 1);
-    }
-    text.resize(static_cast<std::size_t>(length));
-    return text;
 }
 
 std::wstring AppController::CurrentTimestamp()
